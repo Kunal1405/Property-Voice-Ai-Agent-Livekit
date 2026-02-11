@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Property Agent Dashboard</title>
+    <!-- LiveKit Client SDK (ESM) -->
+    <script type="module">
+        import { Room, RoomEvent, Track } from "https://esm.sh/livekit-client@2.7.4";
+
+        let room;
+        const statusEl = document.getElementById('status');
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const visualizer = document.getElementById('visualizer');
+        const bars = Array.from(document.querySelectorAll('.bar'));
+        let agentTimeout;
+
+        // Get username
+        const username = sessionStorage.getItem('lk_username');
+        if (!username) {
+            window.location.href = '/index.html';
+        }
+
+        // Expose connect/disconnect to window for button clicks
+        window.connectToAgent = async function () {
+            if (room) {
+                await window.disconnectAgent();
+            }
+
+            statusEl.textContent = 'Getting Token & Connecting...';
+            connectBtn.disabled = true;
+
+            try {
+                // 1. Fetch Token from Server (Fresh Room)
+                const response = await fetch('/token', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username })
+                });
+                const data = await response.json();
+                if (!data.token) throw new Error("Failed to get token");
+
+                const { token, url, room: roomName } = data;
+                console.log("Connecting to room:", roomName);
+
+                // 2. Connect to LiveKit Room
+                room = new Room({
+                    adaptiveStream: true,
+                    dynacast: true,
+                    publishDefaults: {
+                        simulcast: false,
+                    },
+                    audioCaptureDefaults: {
+                        autoGainControl: true,
+                        echoCancellation: true,
+                        noiseSuppression: true,
+                    }
+                });
+
+                // Handle room events
+                room.on(RoomEvent.Connected, () => {
+                    statusEl.textContent = 'Connected. Waiting for Agent...';
+                    disconnectBtn.disabled = false;
+                    startVisualizer();
+                    checkIfAgentPresent();
+                });
+
+                room.on(RoomEvent.ParticipantConnected, (participant) => {
+                    if (participant.kind === 'agent' || participant.identity.startsWith('agent')) {
+                        statusEl.textContent = 'Agent Online';
+                        statusEl.style.color = '#4CAF50';
+                        if (agentTimeout) clearTimeout(agentTimeout);
+                    }
+                });
+
+                room.on(RoomEvent.ParticipantDisconnected, (participant) => {
+                    if (participant.kind === 'agent' || participant.identity.startsWith('agent')) {
+                        statusEl.textContent = 'Agent Disconnected';
+                        statusEl.style.color = 'orange';
+                    }
+                });
+
+                room.on(RoomEvent.Disconnected, () => {
+                    statusEl.textContent = 'Disconnected';
+                    statusEl.style.color = '#aaa';
+                    connectBtn.disabled = false;
+                    disconnectBtn.disabled = true;
+                    stopVisualizer();
+                    room = null;
+                });
+
+                room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+                    if (track.kind === Track.Kind.Audio) {
+                        const element = track.attach();
+                        document.body.appendChild(element);
+                        if (element.paused) {
+                            element.play().catch(e => console.error("Audio play failed:", e));
+                        }
+                    }
+                });
+
+                // 3. Connect
+                await room.connect(url, token);
+
+                // 4. Enable Microphone ONLY (Explicitly disable camera)
+                await room.localParticipant.setCameraEnabled(false);
+                await room.localParticipant.setMicrophoneEnabled(true);
+
+            } catch (error) {
+                console.error('Failed to connect:', error);
+                statusEl.textContent = 'Connection failed: ' + error.message;
+                connectBtn.disabled = false;
+            }
+        };
+
+        window.disconnectAgent = async function () {
+            if (room) {
+                await room.disconnect();
+            }
+        };
+
+        function checkIfAgentPresent() {
+            if (!room) return;
+            const participants = Array.from(room.remoteParticipants.values());
+            const agent = participants.find(p => p.kind === 'agent' || p.identity.startsWith('agent'));
+
+            if (agent) {
+                statusEl.textContent = 'Agent Online';
+                statusEl.style.color = '#4CAF50';
+            } else {
+                // Wait for agent to join
+                agentTimeout = setTimeout(() => {
+                    // Only check if still connected
+                    if (room && room.state === 'connected') {
+                        statusEl.textContent = 'Agent Offline (No response)';
+                        statusEl.style.color = 'red';
+                    }
+                }, 5000); // 5 seconds timeout
+            }
+        }
+
+        // Simple visualizer simulation
+        let visualizerInterval;
+        function startVisualizer() {
+            visualizerInterval = setInterval(() => {
+                bars.forEach(bar => {
+                    const height = Math.floor(Math.random() * 50) + 10;
+                    bar.style.height = `${height}px`;
+                });
+            }, 100);
+        }
+
+        function stopVisualizer() {
+            clearInterval(visualizerInterval);
+            bars.forEach(bar => {
+                bar.style.height = '10px';
+            });
+        }
+    </script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #1a1a1a;
+            color: #fff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            margin: 0;
+        }
+
+        .container {
+            text-align: center;
+            padding: 2rem;
+            background-color: #2d2d2d;
+            border-radius: 12px;
+            box-shadow: 0 8px 16px rgba(0, 0, 0, 0.3);
+            width: 400px;
+        }
+
+        h1 {
+            margin-bottom: 2rem;
+            color: #4CAF50;
+        }
+
+        .controls {
+            display: flex;
+            gap: 1rem;
+            justify-content: center;
+            margin-bottom: 2rem;
+        }
+
+        button {
+            padding: 12px 24px;
+            font-size: 16px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+
+        #connectBtn {
+            background-color: #4CAF50;
+            color: white;
+        }
+
+        #connectBtn:hover {
+            background-color: #45a049;
+        }
+
+        #disconnectBtn {
+            background-color: #f44336;
+            color: white;
+        }
+
+        #disconnectBtn:hover {
+            background-color: #d32f2f;
+        }
+
+        #disconnectBtn:disabled {
+            background-color: #555;
+            cursor: not-allowed;
+        }
+
+        .status {
+            margin-top: 1rem;
+            font-style: italic;
+            color: #aaa;
+        }
+
+        .visualizer {
+            display: flex;
+            justify-content: center;
+            align-items: flex-end;
+            height: 60px;
+            gap: 4px;
+            margin-top: 2rem;
+        }
+
+        .bar {
+            width: 8px;
+            background-color: #4CAF50;
+            border-radius: 4px;
+            height: 10px;
+            transition: height 0.1s ease;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h1>Property Agent</h1>
+        <div class="controls">
+            <button id="connectBtn" onclick="connectToAgent()">Start Agent</button>
+            <button id="disconnectBtn" onclick="disconnectAgent()" disabled>Disconnect</button>
+        </div>
+        <div id="status" class="status">Ready to connect...</div>
+
+        <div class="visualizer" id="visualizer">
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+            <div class="bar"></div>
+        </div>
+    </div>
+</body>
+
+</html>
